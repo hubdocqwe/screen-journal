@@ -10,6 +10,8 @@ struct UpdateInfo: Equatable {
     let zipURL: URL
     let shaURL: URL
     let pageURL: URL?
+    let alternateZipURL: URL?
+    let alternateShaURL: URL?
 }
 
 enum UpdateError: LocalizedError {
@@ -21,29 +23,102 @@ enum UpdateError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .network(let message): return message
-        case .missingAsset: return "发布包缺少 zip 或 sha256 校验文件"
+        case .missingAsset: return "更新源缺少 zip 或 sha256 校验文件"
         case .verify(let message): return message
         case .process(let message): return message
         }
     }
 }
 
-private struct GHRelease: Decodable {
-    let tag_name: String
-    let body: String?
-    let html_url: String?
-    let assets: [GHAsset]
+// MARK: - Update feeds
+
+private struct Appcast: Decodable {
+    let version: String
+    let tag: String?
+    let notes: String?
+    let zip: String
+    let sha256: String?
 }
 
-private struct GHAsset: Decodable {
-    let name: String
-    let browser_download_url: String
+/// Primary feed: static appcast.json + zip hosted on GitHub Pages (Fastly CDN)
+/// with raw.githubusercontent.com as mirror. Both are reachable in networks
+/// where GitHub's release-asset CDN is blocked or throttled.
+private enum PagesFeed {
+    static func fetchLatest(repo: String) async throws -> UpdateInfo? {
+        let parts = repo.split(separator: "/").map(String.init)
+        let owner = parts.first ?? repo
+        let name = parts.last ?? repo
+        let bases = [
+            "https://\(owner).github.io/\(name)",
+            "https://raw.githubusercontent.com/\(repo)/main/docs"
+        ]
+
+        var lastError: Error?
+        for (index, base) in bases.enumerated() {
+            guard let manifestURL = URL(string: base + "/appcast.json") else { continue }
+            do {
+                let data = try await fetchData(url: manifestURL, timeout: 20)
+                guard let appcast = try? JSONDecoder().decode(Appcast.self, from: data),
+                      !appcast.version.isEmpty, !appcast.zip.isEmpty else {
+                    continue
+                }
+                let version = appcast.version.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
+                let tag = appcast.tag ?? "v\(version)"
+                guard let zipURL = URL(string: base + "/downloads/" + appcast.zip),
+                      let shaURL = URL(string: base + "/downloads/" + appcast.zip + ".sha256") else {
+                    continue
+                }
+                let altBase = bases[1 - index]
+                let altZipURL = URL(string: altBase + "/downloads/" + appcast.zip)
+                let altShaURL = URL(string: altBase + "/downloads/" + appcast.zip + ".sha256")
+                return UpdateInfo(
+                    version: version,
+                    tag: tag,
+                    notes: appcast.notes ?? "",
+                    zipURL: zipURL,
+                    shaURL: shaURL,
+                    pageURL: URL(string: "https://github.com/\(repo)/releases/tag/\(tag)"),
+                    alternateZipURL: altZipURL,
+                    alternateShaURL: altShaURL
+                )
+            } catch {
+                lastError = error
+            }
+        }
+        if let lastError { throw lastError }
+        return nil
+    }
+
+    static func fetchData(url: URL, timeout: TimeInterval) async throws -> Data {
+        var req = URLRequest(url: url)
+        req.timeoutInterval = timeout
+        req.setValue("ScreenJournal/\(AppConfig.appVersion)", forHTTPHeaderField: "User-Agent")
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw UpdateError.network("没有收到服务器响应")
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw UpdateError.network("服务器返回 \(http.statusCode)")
+        }
+        return data
+    }
+
+    static func fetchFirst(urls: [URL], timeout: TimeInterval) async throws -> Data {
+        var lastError: Error = UpdateError.network("下载失败")
+        for url in urls {
+            do {
+                return try await fetchData(url: url, timeout: timeout)
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError
+    }
 }
 
+/// Fallback feed: the repository's public releases Atom feed. Needs no token
+/// and does not consume the GitHub REST API rate limit.
 private enum GitHubFeed {
-    /// Fetches the latest release from the repository's public Atom feed.
-    /// This avoids the unauthenticated GitHub REST API rate limit (shared IPs
-    /// frequently get 403s) and needs no token.
     static func fetchLatest(repo: String) async throws -> UpdateInfo? {
         guard let url = URL(string: "https://github.com/\(repo)/releases.atom") else {
             throw UpdateError.network("更新地址无效")
@@ -80,7 +155,11 @@ private enum GitHubFeed {
         }
         let notes = cleanNotes(firstMatch("<content[^>]*>(.*?)</content>", in: entry) ?? "")
         let pageURL = URL(string: "https://github.com/\(repo)/releases/tag/\(escapedTag)")
-        return UpdateInfo(version: version, tag: tag, notes: notes, zipURL: zipURL, shaURL: shaURL, pageURL: pageURL)
+        return UpdateInfo(
+            version: version, tag: tag, notes: notes,
+            zipURL: zipURL, shaURL: shaURL, pageURL: pageURL,
+            alternateZipURL: nil, alternateShaURL: nil
+        )
     }
 
     private static func firstMatch(_ pattern: String, in text: String) -> String? {
@@ -102,6 +181,17 @@ private enum GitHubFeed {
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
+
+private enum UpdateFeed {
+    static func fetchLatest(repo: String) async throws -> UpdateInfo? {
+        if let info = try? await PagesFeed.fetchLatest(repo: repo) {
+            return info
+        }
+        return try await GitHubFeed.fetchLatest(repo: repo)
+    }
+}
+
+// MARK: - Update checker
 
 @MainActor
 final class UpdateChecker: ObservableObject {
@@ -127,7 +217,7 @@ final class UpdateChecker: ObservableObject {
         defer { isChecking = false }
 
         do {
-            let info = try await GitHubFeed.fetchLatest(repo: AppConfig.updateRepo)
+            let info = try await UpdateFeed.fetchLatest(repo: AppConfig.updateRepo)
             settings.lastUpdateCheck = Date().timeIntervalSince1970
             if let info, VersionUtil.isNewer(info.version, than: AppConfig.appVersion) {
                 available = info
@@ -155,7 +245,8 @@ final class UpdateChecker: ObservableObject {
         defer { isDownloading = false }
 
         do {
-            let (shaData, _) = try await URLSession.shared.data(from: info.shaURL)
+            let shaURLs = [info.shaURL, info.alternateShaURL].compactMap { $0 }
+            let shaData = try await PagesFeed.fetchFirst(urls: shaURLs, timeout: 30)
             guard let expected = String(data: shaData, encoding: .utf8)?
                 .split(whereSeparator: { $0.isWhitespace })
                 .first.map(String.init)?.lowercased(),
@@ -163,10 +254,8 @@ final class UpdateChecker: ObservableObject {
                 throw UpdateError.verify("校验文件格式错误")
             }
 
-            let (zipData, response) = try await URLSession.shared.data(from: info.zipURL)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                throw UpdateError.network("下载更新包失败")
-            }
+            let zipURLs = [info.zipURL, info.alternateZipURL].compactMap { $0 }
+            let zipData = try await PagesFeed.fetchFirst(urls: zipURLs, timeout: 90)
             let actual = SHA256.hash(data: zipData).map { String(format: "%02x", $0) }.joined()
             guard actual == expected else {
                 throw UpdateError.verify("下载的更新包 SHA256 校验失败")

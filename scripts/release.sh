@@ -6,7 +6,7 @@ REPO="hubdocqwe/screen-journal"
 VERSION="${1:-}"
 
 if [ -z "$VERSION" ]; then
-  echo "Usage: scripts/release.sh <version>   e.g. scripts/release.sh 0.1.0"
+  echo "Usage: scripts/release.sh <version>   e.g. scripts/release.sh 0.1.3"
   exit 1
 fi
 VERSION="${VERSION#v}"
@@ -25,6 +25,24 @@ ZIP="$ROOT/dist/$ZIP_NAME"
 rm -f "$ZIP" "$ZIP.sha256"
 ditto -c -k --keepParent "$ROOT/dist/屏迹.app" "$ZIP"
 (cd "$ROOT/dist" && shasum -a 256 "$ZIP_NAME" > "$ZIP_NAME.sha256")
+HASH="$(awk '{print $1}' "$ZIP.sha256")"
+
+# GitHub Pages update feed (reachable even when GitHub release-asset CDN is blocked)
+DOCS="$ROOT/docs"
+mkdir -p "$DOCS/downloads"
+rm -f "$DOCS/downloads/"*.zip "$DOCS/downloads/"*.sha256
+cp "$ZIP" "$ZIP.sha256" "$DOCS/downloads/"
+PUBLISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+cat > "$DOCS/appcast.json" <<EOF
+{
+  "version": "$VERSION",
+  "tag": "v$VERSION",
+  "zip": "$ZIP_NAME",
+  "sha256": "$HASH",
+  "notes": "屏迹 v$VERSION",
+  "published_at": "$PUBLISHED_AT"
+}
+EOF
 
 cd "$ROOT"
 if [ ! -d .git ]; then
@@ -44,15 +62,30 @@ if ! git remote get-url origin >/dev/null 2>&1; then
     git remote add origin "https://github.com/$REPO.git"
   fi
 fi
+
+# Enable GitHub Pages from /docs once (ignore if already configured)
+if ! gh api "repos/$REPO/pages" >/dev/null 2>&1; then
+  gh api --method POST "repos/$REPO/pages" -f "source[branch]=main" -f "source[path]=/docs" >/dev/null 2>&1 || true
+fi
+
 git add -A
 git commit -m "Release v$VERSION" >/dev/null 2>&1 || true
 git tag -f "v$VERSION"
-git push origin main >/dev/null
-git push origin "v$VERSION" --force >/dev/null
+# Retry git push a few times: direct GitHub connections can be flaky here.
+for i in 1 2 3; do
+  if git push origin main >/dev/null 2>&1; then break; fi
+  sleep 2
+done
+for i in 1 2 3; do
+  if git push origin "v$VERSION" --force >/dev/null 2>&1; then break; fi
+  sleep 2
+done
 
 gh release create "v$VERSION" "$ZIP" "$ZIP.sha256" \
   --repo "$REPO" \
   --title "屏迹 v$VERSION" \
   --notes "屏迹 v$VERSION"
 
-echo "Released v$VERSION: https://github.com/$REPO/releases/tag/v$VERSION"
+echo "Released v$VERSION"
+echo "  Pages feed: https://hubdocqwe.github.io/screen-journal/appcast.json"
+echo "  Release:    https://github.com/$REPO/releases/tag/v$VERSION"
