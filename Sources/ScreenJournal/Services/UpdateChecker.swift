@@ -48,13 +48,16 @@ private enum PagesFeed {
         let parts = repo.split(separator: "/").map(String.init)
         let owner = parts.first ?? repo
         let name = parts.last ?? repo
-        let bases = [
-            "https://\(owner).github.io/\(name)",
-            "https://raw.githubusercontent.com/\(repo)/main/docs"
-        ]
+        let pagesBase = "https://\(owner).github.io/\(name)"
+        let rawBase = "https://raw.githubusercontent.com/\(repo)/main/docs"
+        // Read the manifest from raw.githubusercontent.com first: GitHub Pages
+        // caches appcast.json for several minutes, while raw is always fresh.
+        // Download the zip from Pages first (more reliable for large files),
+        // with raw as mirror.
+        let manifestBases = [rawBase, pagesBase]
 
         var lastError: Error?
-        for (index, base) in bases.enumerated() {
+        for base in manifestBases {
             guard let manifestURL = URL(string: base + "/appcast.json") else { continue }
             do {
                 let data = try await fetchData(url: manifestURL, timeout: 20)
@@ -64,13 +67,12 @@ private enum PagesFeed {
                 }
                 let version = appcast.version.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
                 let tag = appcast.tag ?? "v\(version)"
-                guard let zipURL = URL(string: base + "/downloads/" + appcast.zip),
-                      let shaURL = URL(string: base + "/downloads/" + appcast.zip + ".sha256") else {
+                guard let zipURL = URL(string: pagesBase + "/downloads/" + appcast.zip),
+                      let shaURL = URL(string: pagesBase + "/downloads/" + appcast.zip + ".sha256") else {
                     continue
                 }
-                let altBase = bases[1 - index]
-                let altZipURL = URL(string: altBase + "/downloads/" + appcast.zip)
-                let altShaURL = URL(string: altBase + "/downloads/" + appcast.zip + ".sha256")
+                let altZipURL = URL(string: rawBase + "/downloads/" + appcast.zip)
+                let altShaURL = URL(string: rawBase + "/downloads/" + appcast.zip + ".sha256")
                 return UpdateInfo(
                     version: version,
                     tag: tag,
