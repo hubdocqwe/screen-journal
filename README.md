@@ -47,7 +47,8 @@ ScreenJournal/
 cd ScreenJournal
 
 # 1) 可选但推荐：生成本地固定的代码签名证书（只需一次）
-#    这样后续自动更新后系统“屏幕录制”权限不会丢失
+#    证书放在独立钥匙串 ~/Library/Keychains/ScreenJournal.keychain-db，
+#    避免 codesign 弹钥匙串密码框；更新后“屏幕录制”权限也能保留
 scripts/setup_signing.sh
 
 # 2) 构建并安装到 /Applications/屏迹.app，然后启动
@@ -56,7 +57,12 @@ scripts/install.sh
 
 也可以只构建不安装：`scripts/build_app.sh`，产物在 `dist/屏迹.app`。
 
-编译方式：`swiftc` 直接编译全部 Swift 源文件（不依赖 SwiftPM / Xcode）。首次编译会花几分钟编译系统 SwiftUI 接口模块，之后会复用 `~/Library/Caches/ScreenJournalModuleCache` 缓存。设置 `SJ_OPT=-Onone` 可加快迭代，`SJ_OPT=-O` 用于发布。
+编译方式：`swiftc` 直接编译全部 Swift 源文件（不依赖 SwiftPM / Xcode）。脚本 `scripts/toolchain_env.sh` 做了两处本机工具链兼容处理：
+
+- 本机 Command Line Tools 同时存在 `usr/include/swift/module.modulemap` 和 `bridging.modulemap`（重复定义 `SwiftBridging` 模块），构建时在 `~/Library/Caches/ScreenJournalToolchainShadow` 建一个只暴露 `bridging.modulemap` 的影子资源目录并通过 `-resource-dir` 使用，不改动系统文件。
+- CLT 的 15.x SDK 接口由略有差异的编译器构建，当前编译器（6.0.3.1.10）拒绝加载，因此优先使用 `MacOSX14.5.sdk`（Swift 5.10 接口，可被当前编译器接受），部署目标仍为 macOS 14.0。
+
+首次编译会花一两分钟编译系统 SwiftUI 接口模块，之后复用 `~/Library/Caches/ScreenJournalModuleCache` 缓存，增量构建只需几秒。设置 `SJ_OPT=-Onone` 可更快迭代，`SJ_OPT=-O` 用于发布。
 
 首次启动会弹出引导：
 
@@ -82,7 +88,9 @@ scripts/release.sh 0.1.1
 
 脚本会：更新 `Resources/Info.plist` 版本号 → 构建并签名 → 打包 `dist/ScreenJournal-vX.Y.Z.zip` 与 `.sha256` → 提交并推送 git → `gh release create` 上传 zip 与校验文件。
 
-应用内「设置 → 关于与更新 → 检查更新」会请求 GitHub latest release，比较版本后下载 zip、校验 SHA256、解压并用临时脚本替换 `屏迹.app` 后重启。自动检查默认开启（每 24 小时最多一次）。
+应用内「设置 → 关于与更新 → 检查更新」读取 `https://github.com/hubdocqwe/screen-journal/releases.atom`（公开 Atom feed，不消耗 GitHub API 限额、无需 token；共享出口 IP 下比 REST API 更稳），比较版本后从 Release 下载 `ScreenJournal-vX.Y.Z.zip` 与同名 `.sha256`，校验 SHA256、解压并用临时脚本替换 `屏迹.app` 后重启。自动检查默认开启（每 24 小时最多一次）。
+
+> 如果 `git push` 偶发连接超时，可单独重试 `git push origin main --tags`；`gh release create` 走的是另一条路径，通常可用。
 
 ## 隐私与安全
 

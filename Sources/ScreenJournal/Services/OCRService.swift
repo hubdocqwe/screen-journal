@@ -39,8 +39,18 @@ final class OCRService {
     /// Returns recognized text (nil if empty) and status (1 = done, 2 = failed).
     static func recognize(path: String) -> (text: String?, status: Int) {
         guard FileManager.default.fileExists(atPath: path),
-              let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
-              let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+              let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil) else {
+            return (nil, 2)
+        }
+        // Downscale before OCR: ~2200px is plenty for screen text and much faster on CPU.
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 2200,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+            ?? CGImageSourceCreateImageAtIndex(src, 0, nil) else {
             return (nil, 2)
         }
 

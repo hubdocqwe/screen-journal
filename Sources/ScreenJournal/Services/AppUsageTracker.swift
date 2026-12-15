@@ -44,7 +44,11 @@ final class AppUsageTracker: ObservableObject {
 
     private func handleActivation(bundleID: String?, name: String?) {
         flush()
-        guard let bundleID, bundleID != AppConfig.bundleID else { return }
+        guard let bundleID, bundleID != AppConfig.bundleID else {
+            // Don't attribute time spent in our own window to the previous app.
+            current = nil
+            return
+        }
         current = (bundleID, name ?? bundleID)
     }
 
