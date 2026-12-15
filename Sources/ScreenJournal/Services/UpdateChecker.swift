@@ -56,6 +56,7 @@ private enum PagesFeed {
         // with raw as mirror.
         let manifestBases = [rawBase, pagesBase]
 
+        var best: UpdateInfo?
         var lastError: Error?
         for base in manifestBases {
             guard let manifestURL = URL(string: base + "/appcast.json") else { continue }
@@ -73,7 +74,7 @@ private enum PagesFeed {
                 }
                 let altZipURL = URL(string: rawBase + "/downloads/" + appcast.zip)
                 let altShaURL = URL(string: rawBase + "/downloads/" + appcast.zip + ".sha256")
-                return UpdateInfo(
+                let info = UpdateInfo(
                     version: version,
                     tag: tag,
                     notes: appcast.notes ?? "",
@@ -83,10 +84,17 @@ private enum PagesFeed {
                     alternateZipURL: altZipURL,
                     alternateShaURL: altShaURL
                 )
+                // The two mirrors can have different CDN cache ages; always take the newest.
+                if let current = best {
+                    if VersionUtil.isNewer(info.version, than: current.version) { best = info }
+                } else {
+                    best = info
+                }
             } catch {
                 lastError = error
             }
         }
+        if let best { return best }
         if let lastError { throw lastError }
         return nil
     }
