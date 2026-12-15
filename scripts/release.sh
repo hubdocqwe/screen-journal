@@ -72,13 +72,19 @@ git add -A
 git commit -m "Release v$VERSION" >/dev/null 2>&1 || true
 git tag -f "v$VERSION"
 # Retry git push a few times: direct GitHub connections can be flaky here.
-for i in 1 2 3; do
-  if git push origin main >/dev/null 2>&1; then break; fi
-  sleep 2
+PUSH_OK=0
+for i in 1 2 3 4 5; do
+  if git push origin main >/dev/null 2>&1; then PUSH_OK=1; break; fi
+  sleep 5
 done
+if [ "$PUSH_OK" != "1" ]; then
+  echo "ERROR: git push origin main failed (network). The commit/tag/zip are local; run 'git push origin main --tags' and then:"
+  echo "  gh release create v$VERSION dist/$ZIP_NAME dist/$ZIP_NAME.sha256 --repo $REPO --title '屏迹 v$VERSION' --notes '屏迹 v$VERSION'"
+  exit 1
+fi
 for i in 1 2 3; do
   if git push origin "v$VERSION" --force >/dev/null 2>&1; then break; fi
-  sleep 2
+  sleep 3
 done
 
 gh release create "v$VERSION" "$ZIP" "$ZIP.sha256" \
