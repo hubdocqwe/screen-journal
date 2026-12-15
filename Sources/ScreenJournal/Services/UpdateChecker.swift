@@ -246,7 +246,7 @@ final class UpdateChecker: ObservableObject {
 
         do {
             let shaURLs = [info.shaURL, info.alternateShaURL].compactMap { $0 }
-            let shaData = try await PagesFeed.fetchFirst(urls: shaURLs, timeout: 30)
+            let shaData = try await PagesFeed.fetchFirst(urls: shaURLs, timeout: 60)
             guard let expected = String(data: shaData, encoding: .utf8)?
                 .split(whereSeparator: { $0.isWhitespace })
                 .first.map(String.init)?.lowercased(),
@@ -255,7 +255,8 @@ final class UpdateChecker: ObservableObject {
             }
 
             let zipURLs = [info.zipURL, info.alternateZipURL].compactMap { $0 }
-            let zipData = try await PagesFeed.fetchFirst(urls: zipURLs, timeout: 90)
+            // Some networks throttle github.io to ~20 KB/s; the package is ~1.6 MB.
+            let zipData = try await PagesFeed.fetchFirst(urls: zipURLs, timeout: 300)
             let actual = SHA256.hash(data: zipData).map { String(format: "%02x", $0) }.joined()
             guard actual == expected else {
                 throw UpdateError.verify("下载的更新包 SHA256 校验失败")

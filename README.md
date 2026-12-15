@@ -88,9 +88,14 @@ scripts/release.sh 0.1.1
 
 脚本会：更新 `Resources/Info.plist` 版本号 → 构建并签名 → 打包 `dist/ScreenJournal-vX.Y.Z.zip` 与 `.sha256` → 提交并推送 git → `gh release create` 上传 zip 与校验文件。
 
-应用内「设置 → 关于与更新 → 检查更新」读取 `https://github.com/hubdocqwe/screen-journal/releases.atom`（公开 Atom feed，不消耗 GitHub API 限额、无需 token；共享出口 IP 下比 REST API 更稳），比较版本后从 Release 下载 `ScreenJournal-vX.Y.Z.zip` 与同名 `.sha256`，校验 SHA256、解压并用临时脚本替换 `屏迹.app` 后重启。自动检查默认开启（每 24 小时最多一次）。
+应用内「设置 → 关于与更新 → 检查更新」按以下顺序取更新：
 
-> 如果 `git push` 偶发连接超时，可单独重试 `git push origin main --tags`；`gh release create` 走的是另一条路径，通常可用。
+1. **GitHub Pages 更新清单**（主通道）：`https://hubdocqwe.github.io/screen-journal/appcast.json`，镜像 `https://raw.githubusercontent.com/hubdocqwe/screen-journal/main/docs/appcast.json`。清单指向 `docs/downloads/ScreenJournal-vX.Y.Z.zip` 及 `.sha256`。
+2. **GitHub Releases Atom feed**（兜底）：`https://github.com/hubdocqwe/screen-journal/releases.atom`。
+
+本机网络环境下 GitHub Releases 的资源下载域名（`release-assets.githubusercontent.com`）经常超时，且未登录的 REST API 很容易 403，所以走 Pages 静态文件。下载后校验 SHA256、解压并用临时脚本替换 `屏迹.app` 后重启；下载超时设为 300 秒（Pages 可能限速到 ~20 KB/s）。自动检查默认开启（每 24 小时最多一次）。
+
+`scripts/release.sh` 会自动把 zip/sha 复制到 `docs/downloads/`、生成 `docs/appcast.json`、提交推送、启用 Pages，并创建 GitHub Release。若某次 `git push` 因网络超时失败，重跑 `git push origin main --tags` 即可；`gh release create` 通常不受影响。
 
 ## 隐私与安全
 
